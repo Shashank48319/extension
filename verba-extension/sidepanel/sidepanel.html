@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Verba</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- ── Top Header (minimal, icon-first) ── -->
+    <header class="topbar">
+      <div class="brand" aria-label="Verba">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+            <line x1="6" y1="9" x2="6" y2="15"/>
+            <line x1="12" y1="4.5" x2="12" y2="19.5"/>
+            <line x1="18" y1="8" x2="18" y2="16"/>
+          </svg>
+        </span>
+        <span class="brand-name">Verba</span>
+      </div>
+
+      <div class="mode-seg" role="group" aria-label="Input mode">
+        <button class="seg-btn is-active" data-mode="mic" title="Live Mic" aria-label="Live Mic"></button>
+        <button class="seg-btn" data-mode="meet" title="Google Meet Captions" aria-label="Google Meet Captions"></button>
+        <button class="seg-btn" data-mode="text" title="Type or Paste" aria-label="Type or Paste"></button>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="themeBtn" class="icon-btn" title="Theme" aria-label="Toggle theme"></button>
+        <button id="settingsBtn" class="icon-btn" title="Settings" aria-label="Settings"></button>
+      </div>
+    </header>
+
+    <!-- ── Capture Hero Strip ── -->
+    <section class="capture-bar" aria-label="Live capture controls">
+      <div class="capture-left">
+        <button id="toggleBtn" class="power-btn" type="button" title="Start / Stop listening" aria-label="Start listening">
+          <span class="power-icon"></span>
+        </button>
+
+        <div class="capture-meta">
+          <div class="status-row">
+            <span id="statusDot" class="status-dot"></span>
+            <span id="statusLabel" class="status-label">Ready</span>
+            <span id="timerText" class="timer">00:00</span>
+          </div>
+          <div id="waveform" class="waveform" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="capture-right">
+        <button id="checkNowBtn" class="pill-btn check-pill" type="button" title="Check what you spoke now" aria-label="Check now" disabled>
+          <span class="check-pill-ico"></span>
+          <span>Check</span>
+        </button>
+        <button id="accentBtn" class="pill-btn" type="button" title="English dialect">US</button>
+        <button id="clearLiveBtn" class="icon-btn sm" type="button" title="Clear session" aria-label="Clear session"></button>
+      </div>
+    </section>
+
+    <!-- ── Quick Text Input Drawer (visible in Text mode) ── -->
+    <section id="textDrawer" class="text-drawer" hidden>
+      <div class="text-input-wrap">
+        <textarea id="textInput" rows="2" placeholder="Paste or type a sentence…"></textarea>
+        <button id="textCheckBtn" class="send-btn" type="button" title="Check sentence" aria-label="Check sentence"></button>
+      </div>
+    </section>
+
+    <!-- ── Category Filter Dots (compact Grammarly-style counters) ── -->
+    <div id="filterStrip" class="filter-strip" role="group" aria-label="Filter corrections">
+      <button class="chip-filter is-active" data-filter="all" title="All">
+        <span class="chip-label">All</span>
+        <span class="chip-count" id="cnt-all">0</span>
+      </button>
+      <button class="chip-filter" data-filter="grammar" title="Grammar">
+        <span class="dot dot-grammar"></span>
+        <span class="chip-count" id="cnt-grammar">0</span>
+      </button>
+      <button class="chip-filter" data-filter="outdated" title="Outdated vocab">
+        <span class="dot dot-outdated"></span>
+        <span class="chip-count" id="cnt-outdated">0</span>
+      </button>
+      <button class="chip-filter" data-filter="vocab" title="Better word">
+        <span class="dot dot-vocab"></span>
+        <span class="chip-count" id="cnt-vocab">0</span>
+      </button>
+      <button class="chip-filter" data-filter="style" title="Filler & concise">
+        <span class="dot dot-style"></span>
+        <span class="chip-count" id="cnt-style">0</span>
+      </button>
+    </div>
+
+    <!-- ── Live Comparison Box (You → Correct English) ── -->
+    <section id="liveTranscript" class="compare-strip" hidden>
+      <div class="cmp-block cmp-you">
+        <div class="cmp-head">
+          <span class="cmp-label"><span class="cmp-dot cmp-dot-you"></span>You</span>
+          <div class="cmp-tools">
+            <span id="liveIssueBadge" class="cmp-count" hidden>0</span>
+            <button id="cmpCheckBtn" class="icon-btn xs" type="button" title="Check & save cards" aria-label="Check now"></button>
+            <button id="cmpClearBtn" class="icon-btn xs" type="button" title="Clear box" aria-label="Clear box"></button>
+          </div>
+        </div>
+        <div id="transcriptText" class="cmp-text"></div>
+      </div>
+
+      <div class="cmp-divider"></div>
+
+      <div class="cmp-block cmp-fix">
+        <div class="cmp-head">
+          <span class="cmp-label cmp-label-ok"><span class="cmp-dot cmp-dot-ok"></span>Correct</span>
+          <div class="cmp-tools">
+            <button id="cmpSpeakBtn" class="icon-btn xs" type="button" title="Listen to correct English" aria-label="Listen"></button>
+            <button id="cmpCopyBtn" class="icon-btn xs" type="button" title="Copy correct English" aria-label="Copy"></button>
+          </div>
+        </div>
+        <div id="transcriptCorrect" class="cmp-text cmp-text-ok"></div>
+      </div>
+    </section>
+
+    <!-- ── Alert Banner (mic errors / Meet caption hint) ── -->
+    <div id="banner" class="banner" hidden>
+      <span id="bannerText"></span>
+      <button id="bannerAction" class="banner-action" type="button" hidden></button>
+    </div>
+
+    <!-- ── Main Scrollable Viewport ── -->
+    <main id="main" class="main">
+      <!-- LIVE VIEW -->
+      <section id="view-live" class="view is-active">
+        <div id="liveEmpty" class="empty-state">
+          <div class="empty-glyph" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <line x1="4" y1="10" x2="4" y2="14"/>
+              <line x1="8" y1="7" x2="8" y2="17"/>
+              <line x1="12" y1="4" x2="12" y2="20"/>
+              <line x1="16" y1="8" x2="16" y2="16"/>
+              <line x1="20" y1="10.5" x2="20" y2="13.5"/>
+            </svg>
+          </div>
+          <div class="empty-title">Speak to check</div>
+          <div class="empty-actions">
+            <button id="emptyStartBtn" class="btn-primary" type="button"></button>
+            <button id="demoBtn" class="btn-ghost" type="button" title="Run sample sentence"></button>
+          </div>
+        </div>
+        <div id="cardsList" class="cards-list"></div>
+      </section>
+
+      <!-- SAVED VIEW -->
+      <section id="view-saved" class="view">
+        <div class="view-toolbar">
+          <div class="search-box">
+            <span id="searchIcon" class="search-ico"></span>
+            <input id="savedSearch" type="search" placeholder="Search" autocomplete="off" />
+          </div>
+          <button id="exportBtn" class="icon-btn sm" type="button" title="Export saved (.md)" aria-label="Export saved"></button>
+          <button id="clearSavedBtn" class="icon-btn sm" type="button" title="Clear saved" aria-label="Clear saved"></button>
+        </div>
+        <div id="savedList" class="cards-list"></div>
+        <div id="savedEmpty" class="empty-state compact" hidden>
+          <div class="empty-title">No saved items</div>
+        </div>
+      </section>
+
+      <!-- STATS VIEW -->
+      <section id="view-stats" class="view">
+        <div class="stats-grid">
+          <div class="stat-hero">
+            <div class="ring-wrap">
+              <svg class="score-ring" viewBox="0 0 88 88">
+                <circle class="ring-bg" cx="44" cy="44" r="37" />
+                <circle id="scoreArc" class="ring-fg" cx="44" cy="44" r="37" />
+              </svg>
+              <div class="ring-val">
+                <span id="scoreNum">100</span>
+                <span class="ring-unit">%</span>
+              </div>
+            </div>
+            <div class="stat-kpis">
+              <div class="kpi"><span class="kpi-num" id="kpiWords">0</span><span class="kpi-lbl">Words</span></div>
+              <div class="kpi"><span class="kpi-num" id="kpiIssues">0</span><span class="kpi-lbl">Caught</span></div>
+              <div class="kpi"><span class="kpi-num" id="kpiSaved">0</span><span class="kpi-lbl">Saved</span></div>
+            </div>
+          </div>
+
+          <div class="stat-card">
+            <div class="bar-row"><span class="dot dot-grammar"></span><span class="bar-lbl">Grammar</span><div class="bar-track"><div id="bar-grammar" class="bar-fill fill-grammar"></div></div><span id="snum-grammar" class="bar-num">0</span></div>
+            <div class="bar-row"><span class="dot dot-outdated"></span><span class="bar-lbl">Outdated</span><div class="bar-track"><div id="bar-outdated" class="bar-fill fill-outdated"></div></div><span id="snum-outdated" class="bar-num">0</span></div>
+            <div class="bar-row"><span class="dot dot-vocab"></span><span class="bar-lbl">Vocab</span><div class="bar-track"><div id="bar-vocab" class="bar-fill fill-vocab"></div></div><span id="snum-vocab" class="bar-num">0</span></div>
+            <div class="bar-row"><span class="dot dot-style"></span><span class="bar-lbl">Filler</span><div class="bar-track"><div id="bar-style" class="bar-fill fill-style"></div></div><span id="snum-style" class="bar-num">0</span></div>
+          </div>
+
+          <div class="stat-card">
+            <div class="card-head-mini">Top repeats</div>
+            <div id="topRepeats" class="repeats-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PRACTICE VIEW -->
+      <section id="view-practice" class="view">
+        <div id="practiceStage" class="practice-stage"></div>
+      </section>
+    </main>
+
+    <!-- ── Settings Drawer (Slide-over) ── -->
+    <div id="settingsBackdrop" class="backdrop" hidden></div>
+    <aside id="settingsSheet" class="sheet" hidden aria-label="Settings">
+      <div class="sheet-head">
+        <span class="sheet-title">Settings</span>
+        <button id="settingsClose" class="icon-btn sm" type="button" aria-label="Close settings"></button>
+      </div>
+
+      <div class="sheet-body">
+        <div class="set-group">
+          <div class="set-label">Detect</div>
+          <label class="toggle-row">
+            <span class="tr-l"><span class="dot dot-grammar"></span>Grammar</span>
+            <input type="checkbox" id="opt-grammar" checked />
+            <span class="switch"></span>
+          </label>
+          <label class="toggle-row">
+            <span class="tr-l"><span class="dot dot-outdated"></span>Outdated vocab</span>
+            <input type="checkbox" id="opt-outdated" checked />
+            <span class="switch"></span>
+          </label>
+          <label class="toggle-row">
+            <span class="tr-l"><span class="dot dot-vocab"></span>Word upgrades</span>
+            <input type="checkbox" id="opt-vocab" checked />
+            <span class="switch"></span>
+          </label>
+          <label class="toggle-row">
+            <span class="tr-l"><span class="dot dot-style"></span>Fillers &amp; concise</span>
+            <input type="checkbox" id="opt-style" checked />
+            <span class="switch"></span>
+          </label>
+        </div>
+
+        <div class="set-group">
+          <div class="set-label">Engine</div>
+          <label class="toggle-row">
+            <span class="tr-l">LanguageTool API</span>
+            <input type="checkbox" id="opt-lt" />
+            <span class="switch"></span>
+          </label>
+          <div class="field">
+            <select id="opt-ai-provider" aria-label="AI provider">
+              <option value="none">AI: Off (Offline only)</option>
+              <option value="gemini">AI: Gemini 2.5 Flash</option>
+              <option value="groq">AI: Groq Llama 3.3</option>
+              <option value="openai">AI: OpenAI GPT-4o mini</option>
+            </select>
+          </div>
+          <div class="field" id="aiKeyWrap" hidden>
+            <input id="opt-ai-key" type="password" placeholder="API key" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-label">Ignore words</div>
+          <div class="field">
+            <input id="opt-ignore" type="text" placeholder="comma separated" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="set-version">Verba v1.0.1</div>
+      </div>
+    </aside>
+
+    <!-- ── Bottom Icon Navigation Dock ── -->
+    <nav class="dock" aria-label="Navigation">
+      <button class="dock-btn is-active" data-tab="live" title="Live" aria-label="Live">
+        <span class="dock-ico" data-ico="activity"></span>
+        <span class="dock-lbl">Live</span>
+      </button>
+      <button class="dock-btn" data-tab="saved" title="Saved" aria-label="Saved">
+        <span class="dock-ico" data-ico="bookmark"></span>
+        <span class="dock-lbl">Saved</span>
+        <span id="dockSavedBadge" class="dock-badge" hidden>0</span>
+      </button>
+      <button class="dock-btn" data-tab="stats" title="Stats" aria-label="Stats">
+        <span class="dock-ico" data-ico="barChart"></span>
+        <span class="dock-lbl">Stats</span>
+      </button>
+      <button class="dock-btn" data-tab="practice" title="Practice" aria-label="Practice">
+        <span class="dock-ico" data-ico="play"></span>
+        <span class="dock-lbl">Drill</span>
+      </button>
+    </nav>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+
+  <!-- Engine scripts -->
+  <script src="../engine/rules-grammar.js"></script>
+  <script src="../engine/rules-vocab.js"></script>
+  <script src="../engine/analyzer.js"></script>
+  <script src="../engine/demo-samples.js"></script>
+  <!-- Side panel scripts -->
+  <script src="icons.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
