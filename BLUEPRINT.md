@@ -61,7 +61,7 @@ flowchart LR
 
 1. **Mic Mode (default)** — Uses `SpeechRecognition` / `webkitSpeechRecognition` in `continuous + interimResults` mode with auto-restart and `AnalyserNode` real-time bar metering.
    - If Chrome suppresses the mic prompt inside the side panel, Verba opens `mic-permission.html` (one-click grant that closes itself automatically once allowed).
-2. **Meet Mode (opt-in)** — Content script (`content/meet-bridge.js`) on `meet.google.com` watches live caption DOM nodes for **"You"** captions and relays them to the side panel. Also shows a minimal, draggable corner status pill (Verba dot + count badge).
+2. **Meet Mode (opt-in)** — Content script (`content/meet-bridge.js`) on `meet.google.com` auto-attaches to already-open Meet tabs via `chrome.scripting`, reads meeting metadata (title, code, in-call status, participants, CC status with 1-click **Turn on CC**), and streams **all-speaker captions** into the collapsible Meeting Transcript. Verba coaches **only your speech ("You")** and keeps other speakers as context. Also shows a minimal, draggable corner status pill (Verba dot + count badge).
 3. **Text Mode** — Compact quick-input bar inside the side panel to check drafted chat messages or practice sentences silently.
 
 ---
@@ -81,8 +81,8 @@ flowchart LR
 
 ```text
 verba-extension/
-├── manifest.json            # Manifest V3 config (sidePanel, storage, Meet script)
-├── background.js            # Opens side panel on click, updates badge, relays Meet events
+├── manifest.json            # Manifest V3 config (sidePanel, storage, scripting, Meet script)
+├── background.js            # Opens side panel, auto-attaches Meet tabs, relays context & captions
 ├── mic-permission.html/js   # 1-click fallback mic permission tab
 ├── icons/                   # 16, 32, 48, 128 px crisp PNG icons
 ├── content/

@@ -149,11 +149,70 @@
     };
   }
 
+  // Optional audio transcription via Groq Whisper / OpenAI Whisper / Gemini 2.5 Flash
+  async function transcribeAudioBlob(blob, opts = {}) {
+    const provider = opts.aiProvider || 'none';
+    const apiKey = (opts.aiKey || '').trim();
+    if (!blob || !apiKey || provider === 'none') {
+      throw new Error('Configure an AI API key in Settings');
+    }
+
+    if (provider === 'gemini') {
+      const buf = await blob.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      const b64 = btoa(bin);
+      const mime = (blob.type || 'audio/webm').split(';')[0];
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{
+            parts: [
+              { text: 'Transcribe this meeting audio accurately as plain English text. Return only the spoken words.' },
+              { inlineData: { mimeType: mime, data: b64 } }
+            ]
+          }]
+        })
+      });
+      if (!res.ok) throw new Error(`Gemini audio HTTP ${res.status}`);
+      const data = await res.json();
+      return (data.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+    }
+
+    const endpoint =
+      provider === 'groq'
+        ? 'https://api.groq.com/openai/v1/audio/transcriptions'
+        : 'https://api.openai.com/v1/audio/transcriptions';
+    const model = provider === 'groq' ? 'whisper-large-v3-turbo' : 'whisper-1';
+    const form = new FormData();
+    form.append('file', blob, 'meet-audio.webm');
+    form.append('model', model);
+    form.append('language', 'en');
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form
+    });
+    if (!res.ok) throw new Error(`${provider} audio HTTP ${res.status}`);
+    const data = await res.json();
+    return (data.text || '').trim();
+  }
+
   // Optional free LanguageTool check (only called when toggled ON in Settings)
   async function analyzeLanguageTool(text, opts = {}) {
     const lang = opts.accent === 'en-GB' ? 'en-GB' : 'en-US';
+    // Capitalize first letter internally so LanguageTool recognizes sentence structure accurately
+    const trimmed = text.trimStart();
+    const leadWs = text.length - trimmed.length;
+    const normalized = trimmed ? trimmed[0].toUpperCase() + trimmed.slice(1) : text;
     const body = new URLSearchParams({
-      text,
+      text: normalized,
       language: lang,
       enabledOnly: 'false'
     });
@@ -171,12 +230,14 @@
 
     for (const m of matches) {
       const catId = m.rule?.category?.id || '';
-      // Skip pure casing/whitespace noise from speech recognition transcripts
-      if (catId === 'CASING' || catId === 'TYPOGRAPHY' || catId === 'PUNCTUATION') continue;
+      const ruleId = m.rule?.id || '';
+      // Skip pure casing/whitespace/comma noise from speech recognition transcripts
+      if (catId === 'CASING' || catId === 'TYPOGRAPHY') continue;
+      if (catId === 'PUNCTUATION' && !/QUESTION_MARK|MISSING_PERIOD/i.test(ruleId)) continue;
       if (!m.replacements || !m.replacements.length) continue;
 
-      const start = m.offset;
-      const end = m.offset + m.length;
+      const start = Math.max(0, m.offset - leadWs);
+      const end = Math.min(text.length, start + m.length);
       const original = text.slice(start, end);
       const replacement = m.replacements[0].value;
       if (!original || replacement.toLowerCase() === original.toLowerCase()) continue;
@@ -189,13 +250,16 @@
       } else if (catId.includes('PLAIN_ENGLISH') || catId.includes('COLLOCATIONS')) {
         category = 'vocab';
         tag = 'Natural';
+      } else if (catId.includes('TYPOS') || catId.includes('CONFUSED_WORDS')) {
+        category = 'grammar';
+        tag = 'Word';
       }
 
       if (opts[category] === false) continue;
 
       mapped.push({
-        id: `lt:${m.rule?.id || 'rule'}:${start}:${original.toLowerCase()}`,
-        ruleId: m.rule?.id || 'lt',
+        id: `lt:${ruleId || 'rule'}:${start}:${original.toLowerCase()}`,
+        ruleId: ruleId || 'lt',
         category,
         tag,
         start,
@@ -203,7 +267,7 @@
         original,
         replacement,
         alts: m.replacements.slice(1, 3).map((r) => r.value),
-        note: (m.shortMessage || m.message || '').slice(0, 64),
+        note: (m.shortMessage || m.message || '').slice(0, 68),
         source: 'languagetool'
       });
     }
@@ -326,6 +390,7 @@
     analyzeOffline,
     analyzeLanguageTool,
     analyzeWithAI,
+    transcribeAudioBlob,
     mergeIssues,
     applyIssuesToSentence
   };

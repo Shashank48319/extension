@@ -183,6 +183,42 @@ svg {
 .icon-btn.sm { width: 26px; height: 26px; border-radius: 7px; }
 .icon-btn.sm svg { width: 14px; height: 14px; }
 .icon-btn.is-saved { color: var(--accent); }
+.icon-btn.is-voice-on {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.icon-btn.is-voice-on:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+  filter: brightness(0.96);
+}
+
+.range-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.range-lbl {
+  font-size: 11px;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.range-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent);
+  min-width: 0;
+}
+
+.range-val {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  width: 30px;
+  text-align: right;
+  flex-shrink: 0;
+}
 
 /* ── Capture Hero Strip ── */
 .capture-bar {
@@ -352,6 +388,317 @@ svg {
 
 .icon-btn.xs { width: 22px; height: 22px; border-radius: 6px; }
 .icon-btn.xs svg { width: 12.5px; height: 12.5px; }
+
+/* ── Google Meet Context Card ── */
+.meet-card {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.meet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.meet-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.meet-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.meet-dot.is-live {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.meet-dot.is-lobby {
+  background: var(--outdated);
+}
+
+.meet-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.meet-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.meet-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.meet-code {
+  font-size: 9.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0 5px;
+  flex-shrink: 0;
+}
+
+.meet-sub {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.meet-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.meet-pill {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 10px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: border-color 130ms ease, background 130ms ease, color 130ms ease;
+}
+
+.meet-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.meet-pill.is-on {
+  background: var(--accent-soft);
+  border-color: rgba(31, 111, 92, 0.3);
+  color: var(--accent);
+}
+
+.meet-pill.is-warn {
+  background: var(--outdated-soft);
+  border-color: rgba(180, 83, 9, 0.28);
+  color: var(--outdated);
+}
+
+.meet-pill.is-open {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface);
+}
+
+.meet-pill-ico {
+  display: inline-flex;
+  align-items: center;
+}
+
+.meet-pill-ico svg {
+  width: 11px;
+  height: 11px;
+}
+
+.meet-people {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.person-chip {
+  font-size: 10.5px;
+  font-weight: 550;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+  max-width: 160px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.person-chip.is-self {
+  background: var(--accent-soft);
+  border-color: rgba(31, 111, 92, 0.3);
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.meet-audio-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.meet-audio-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 650;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.meet-audio-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.meet-audio-btn.is-live {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.meet-wave {
+  flex: 1;
+  justify-content: flex-start;
+  min-width: 34px;
+}
+
+.meet-audio-timer {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.meet-audio-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.meet-tx {
+  border-top: 1px solid var(--border);
+  padding-top: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.meet-tx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.meet-tx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 148px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.meet-tx-list::-webkit-scrollbar { width: 4px; }
+.meet-tx-list::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 99px;
+}
+
+.meet-tx-empty {
+  font-size: 11px;
+  color: var(--ink-3);
+  padding: 6px 2px;
+}
+
+.tx-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--bg);
+  border-left: 2px solid var(--border-strong);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.tx-row.is-self {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+
+.tx-row.is-interim {
+  opacity: 0.78;
+}
+
+.tx-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.tx-speaker {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.tx-row.is-self .tx-speaker {
+  color: var(--accent);
+}
+
+.tx-time {
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.tx-text {
+  color: var(--ink);
+  word-break: break-word;
+}
 
 /* ── Quick Text Drawer ── */
 .text-drawer {

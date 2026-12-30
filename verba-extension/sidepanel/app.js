@@ -10,10 +10,17 @@
     outdated: true,
     vocab: true,
     style: true,
-    useLT: false,
+    useLT: true,
     aiProvider: 'none',
     aiKey: '',
-    ignore: ''
+    ignore: '',
+    voiceCoach: true,
+    voiceStyle: 'short', // 'short' | 'fix' | 'sentence'
+    voiceName: '',
+    voiceRate: 1.0,
+    autoMeet: true,
+    inMeetToast: true,
+    autoCC: true
   };
 
   const state = {
@@ -27,13 +34,29 @@
     lastFinalText: '',
     sessionUtterance: '', // accumulates current speaking turn so pausing never loses speech
     liveCorrected: '',
+    liveExtraIssues: [], // async LanguageTool / AI issues merged into the live comparison box
     cards: [], // { uid, id, ruleId, category, tag, original, replacement, alts, note, sentence, corrected, source, ts, open }
     saved: [], // persisted bookmarked cards
     repeatMap: {}, // key: "old=>new" -> { original, replacement, count }
     settings: { ...DEFAULT_SETTINGS },
     demoIndex: 0,
     drillIndex: 0,
-    drillRevealed: false
+    drillRevealed: false,
+    meet: {
+      connected: false,
+      platform: 'Google Meet',
+      tabId: null,
+      title: '',
+      code: '',
+      inCall: false,
+      captionsOn: false,
+      selfName: '',
+      participants: [],
+      participantCount: 0,
+      peopleOpen: false,
+      txOpen: false,
+      transcript: []
+    }
   };
 
   // Runtime handles
@@ -48,10 +71,29 @@
   let toastTimer = null;
   let seenUtteranceHashes = new Set();
 
+  // Meet tab audio capture handles
+  let meetAudioStream = null;
+  let meetAudioCtx = null;
+  let meetAnalyser = null;
+  let meetRafId = null;
+  let meetRecorder = null;
+  let meetAudioChunks = [];
+  let meetAudioBlob = null;
+  let meetAudioTimerId = null;
+  let meetAudioSec = 0;
+  let meetAudioActive = false;
+
+  // Voice Coach TTS guard & cross-source dedupe
+  let isSpeakingTTS = false;
+  let lastTTSEndAt = 0;
+  const recentSpokenTips = new Map(); // key -> timestamp
+  const recentCoachedByText = new Map(); // normalized -> timestamp
+
   // DOM helpers
   const $ = (id) => document.getElementById(id);
 
   const els = {
+    voiceCoachBtn: $('voiceCoachBtn'),
     themeBtn: $('themeBtn'),
     settingsBtn: $('settingsBtn'),
     settingsBackdrop: $('settingsBackdrop'),
@@ -65,6 +107,32 @@
     accentBtn: $('accentBtn'),
     checkNowBtn: $('checkNowBtn'),
     clearLiveBtn: $('clearLiveBtn'),
+    meetCard: $('meetCard'),
+    meetDot: $('meetDot'),
+    meetTitle: $('meetTitle'),
+    meetCode: $('meetCode'),
+    meetSub: $('meetSub'),
+    meetCcBtn: $('meetCcBtn'),
+    meetPeopleBtn: $('meetPeopleBtn'),
+    meetPeopleIco: $('meetPeopleIco'),
+    meetPeopleCount: $('meetPeopleCount'),
+    meetTxToggle: $('meetTxToggle'),
+    meetTxIco: $('meetTxIco'),
+    meetTxCount: $('meetTxCount'),
+    meetFocusBtn: $('meetFocusBtn'),
+    meetRefreshBtn: $('meetRefreshBtn'),
+    meetPeopleRow: $('meetPeopleRow'),
+    meetAudioBtn: $('meetAudioBtn'),
+    meetAudioIco: $('meetAudioIco'),
+    meetAudioLabel: $('meetAudioLabel'),
+    meetWaveform: $('meetWaveform'),
+    meetAudioTimer: $('meetAudioTimer'),
+    meetAudioCheckBtn: $('meetAudioCheckBtn'),
+    meetAudioSaveBtn: $('meetAudioSaveBtn'),
+    meetTxPanel: $('meetTxPanel'),
+    meetCopyTxBtn: $('meetCopyTxBtn'),
+    meetClearTxBtn: $('meetClearTxBtn'),
+    meetTxList: $('meetTxList'),
     textDrawer: $('textDrawer'),
     textInput: $('textInput'),
     textCheckBtn: $('textCheckBtn'),
@@ -113,6 +181,15 @@
     els.cmpSpeakBtn.innerHTML = I.volume;
     els.cmpCopyBtn.innerHTML = I.copy;
     els.clearLiveBtn.innerHTML = I.trash;
+    els.meetPeopleIco.innerHTML = I.users;
+    els.meetTxIco.innerHTML = I.messageSquare;
+    els.meetFocusBtn.innerHTML = I.externalLink;
+    els.meetRefreshBtn.innerHTML = I.rotate;
+    els.meetAudioIco.innerHTML = I.headphones;
+    els.meetAudioCheckBtn.innerHTML = I.zap;
+    els.meetAudioSaveBtn.innerHTML = I.download;
+    els.meetCopyTxBtn.innerHTML = I.copy;
+    els.meetClearTxBtn.innerHTML = I.trash;
     els.textCheckBtn.innerHTML = I.send;
     els.searchIcon.innerHTML = I.search;
     els.exportBtn.innerHTML = I.download;
@@ -131,13 +208,27 @@
     els.themeBtn.innerHTML = state.settings.theme === 'dark' ? I.sun : I.moon;
   }
 
+  function updateVoiceCoachIcon() {
+    const on = state.settings.voiceCoach !== false;
+    els.voiceCoachBtn.innerHTML = on ? I.volume : I.volumeX;
+    els.voiceCoachBtn.classList.toggle('is-voice-on', on);
+    els.voiceCoachBtn.title = on
+      ? 'Voice Coach: ON (click to mute speaking)'
+      : 'Voice Coach: OFF (click to enable speaking)';
+  }
+
   // ── Persistence ──
   function loadStorage() {
     return new Promise((resolve) => {
       if (!chrome?.storage?.local) return resolve();
-      chrome.storage.local.get(['verba_settings', 'verba_saved', 'verba_repeats'], (res) => {
+      chrome.storage.local.get(['verba_settings', 'verba_saved', 'verba_repeats', 'verba_lt_v12'], (res) => {
         if (res.verba_settings) {
           state.settings = { ...DEFAULT_SETTINGS, ...res.verba_settings };
+        }
+        // Enable free LanguageTool once on upgrade from v1.0/v1.1 so grammar checks aren't missed
+        if (!res.verba_lt_v12) {
+          state.settings.useLT = true;
+          chrome.storage.local.set({ verba_lt_v12: true, verba_settings: state.settings });
         }
         if (Array.isArray(res.verba_saved)) state.saved = res.verba_saved;
         if (res.verba_repeats && typeof res.verba_repeats === 'object') {
@@ -169,7 +260,10 @@
         type: 'VERBA_PANEL_STATE',
         active: state.listening,
         mode: state.mode,
-        count: state.cards.length
+        count: state.cards.length,
+        autoMeet: state.settings.autoMeet !== false,
+        inMeetToast: state.settings.inMeetToast !== false,
+        autoCC: state.settings.autoCC !== false
       });
     } catch (_) {}
   }
@@ -219,18 +313,74 @@
       .replace(/"/g, '&quot;');
   }
 
-  function speakText(text) {
+  function pickBestVoice() {
+    if (!('speechSynthesis' in window)) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (!voices.length) return null;
+    if (state.settings.voiceName) {
+      const exact = voices.find((v) => v.name === state.settings.voiceName);
+      if (exact) return exact;
+    }
+    const langPrefix = state.settings.accent === 'en-GB' ? 'en-GB' : 'en-US';
+    return (
+      voices.find((v) => v.lang === langPrefix && /natural|neural|aria|jenny|samantha|google/i.test(v.name)) ||
+      voices.find((v) => v.lang === langPrefix) ||
+      voices.find((v) => v.lang.startsWith('en')) ||
+      voices[0]
+    );
+  }
+
+  function populateVoices() {
+    const sel = $('opt-voice-name');
+    if (!sel || !('speechSynthesis' in window)) return;
+    const voices = (window.speechSynthesis.getVoices() || []).filter((v) => v.lang.startsWith('en'));
+    const cur = state.settings.voiceName || '';
+    sel.innerHTML = `<option value="">Voice: Auto (best English)</option>` +
+      voices.map((v) => `<option value="${escapeHtml(v.name)}"${v.name === cur ? ' selected' : ''}>${escapeHtml(v.name)} (${escapeHtml(v.lang)})</option>`).join('');
+  }
+
+  function speakText(text, queue = false) {
     if (!('speechSynthesis' in window) || !text) return;
-    window.speechSynthesis.cancel();
+    if (!queue) window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
-    u.lang = state.settings.accent;
-    u.rate = 0.94;
+    const voice = pickBestVoice();
+    if (voice) u.voice = voice;
+    u.lang = voice?.lang || state.settings.accent;
+    u.rate = Math.max(0.75, Math.min(1.4, Number(state.settings.voiceRate || 1.0)));
+    u.onstart = () => { isSpeakingTTS = true; };
+    u.onend = () => { isSpeakingTTS = false; lastTTSEndAt = Date.now(); };
+    u.onerror = () => { isSpeakingTTS = false; lastTTSEndAt = Date.now(); };
     window.speechSynthesis.speak(u);
+  }
+
+  function speakCorrection(card) {
+    if (!state.settings.voiceCoach || !card) return;
+    const key = `${(card.original || '').toLowerCase()}=>${(card.replacement || '').toLowerCase()}`;
+    const now = Date.now();
+    const prev = recentSpokenTips.get(key) || 0;
+    if (now - prev < 8000) return;
+    recentSpokenTips.set(key, now);
+    if (recentSpokenTips.size > 40) {
+      const oldest = recentSpokenTips.keys().next().value;
+      recentSpokenTips.delete(oldest);
+    }
+
+    const style = state.settings.voiceStyle || 'short';
+    let phrase = '';
+    if (style === 'fix') {
+      phrase = card.replacement || `skip ${card.original}`;
+    } else if (style === 'sentence') {
+      phrase = card.corrected || card.replacement || '';
+    } else {
+      phrase = card.replacement ? `Say: ${card.replacement}` : `Drop ${card.original}`;
+    }
+    if (phrase) speakText(phrase, false);
   }
 
   function applyTheme() {
     document.documentElement.setAttribute('data-theme', state.settings.theme);
     updateThemeIcon();
+    updateVoiceCoachIcon();
   }
 
   function syncSettingsUI() {
@@ -242,8 +392,17 @@
     $('opt-ai-provider').value = state.settings.aiProvider;
     $('opt-ai-key').value = state.settings.aiKey;
     $('opt-ignore').value = state.settings.ignore;
+    $('opt-voice-coach').checked = state.settings.voiceCoach !== false;
+    $('opt-voice-style').value = state.settings.voiceStyle || 'short';
+    $('opt-voice-rate').value = String(state.settings.voiceRate || 1.0);
+    $('voiceRateVal').textContent = `${Number(state.settings.voiceRate || 1.0).toFixed(2).replace(/\.00$/, '.0')}×`;
+    $('opt-auto-meet').checked = state.settings.autoMeet !== false;
+    $('opt-meet-toast').checked = state.settings.inMeetToast !== false;
+    $('opt-auto-cc').checked = state.settings.autoCC !== false;
     $('aiKeyWrap').hidden = state.settings.aiProvider === 'none';
     els.accentBtn.textContent = state.settings.accent === 'en-GB' ? 'UK' : 'US';
+    updateVoiceCoachIcon();
+    populateVoices();
   }
 
   function getAnalyzerOpts() {
@@ -316,6 +475,10 @@
     els.statusDot.classList.toggle('is-err', !!isErr);
     els.statusLabel.textContent = label || (live ? 'Listening' : 'Ready');
     syncPanelStatus();
+    // Always look for any active Google Meet / Teams / Zoom tab right away (unified mode)
+    if (state.settings.autoMeet !== false) {
+      attachMeetTab(false);
+    }
   }
 
   function startTimer() {
@@ -371,6 +534,9 @@
     };
 
     recognition.onresult = (event) => {
+      // Ignore brief TTS speaker echo so Verba doesn't correct its own spoken voice
+      if (isSpeakingTTS || Date.now() - lastTTSEndAt < 380) return;
+
       let interim = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const res = event.results[i];
@@ -382,11 +548,15 @@
           state.sessionUtterance = state.sessionUtterance
             ? `${state.sessionUtterance} ${transcript}`
             : transcript;
-          // Keep display buffer snappy (last ~240 chars)
+          // Keep display buffer snappy (last ~260 chars)
           if (state.sessionUtterance.length > 260) {
             state.sessionUtterance = transcript;
           }
-          processUtterance(transcript, true);
+          // Check full accumulated turn when longer so cross-chunk errors aren't missed
+          const toAnalyze = state.sessionUtterance.length > transcript.length
+            ? state.sessionUtterance
+            : transcript;
+          processUtterance(toAnalyze, true);
         } else {
           interim += (interim ? ' ' : '') + transcript;
         }
@@ -445,17 +615,465 @@
     } catch (_) {}
   }
 
-  function startMeetCapture() {
+  function applyMeetSnapshot(snapshot, tabId) {
+    if (!snapshot) return;
+    const m = state.meet;
+    m.connected = true;
+    m.platform = snapshot.platform || 'Google Meet';
+    if (tabId !== undefined && tabId !== null) m.tabId = tabId;
+    m.title = snapshot.title || m.platform;
+    m.code = snapshot.code || '';
+    m.inCall = !!snapshot.inCall;
+    m.captionsOn = !!snapshot.captionsOn;
+    m.selfName = snapshot.selfName || '';
+    m.participants = Array.isArray(snapshot.participants) ? snapshot.participants : [];
+    m.participantCount = Number(snapshot.participantCount || m.participants.length || 0);
+    renderMeetCard();
+    if (state.mode === 'meet' && state.listening) {
+      updateMeetBanner();
+    }
+  }
+
+  function resetMeetConnection() {
+    const m = state.meet;
+    m.connected = false;
+    m.platform = 'Google Meet';
+    m.tabId = null;
+    m.title = '';
+    m.code = '';
+    m.inCall = false;
+    m.captionsOn = false;
+    m.selfName = '';
+    m.participants = [];
+    m.participantCount = 0;
+    m.peopleOpen = false;
+    renderMeetCard();
+  }
+
+  function updateMeetBanner() {
+    if (state.mode !== 'meet') return;
+    if (!state.meet.connected) {
+      showBanner('Open a Google Meet tab to connect', 'Retry', () => attachMeetTab(true));
+      return;
+    }
+    if (!state.meet.inCall) {
+      showBanner('Waiting to join the Google Meet call');
+      return;
+    }
+    if (!state.meet.captionsOn) {
+      showBanner('Turn on CC (Captions) to read the meeting', 'Turn on CC', enableMeetCaptions);
+      return;
+    }
+    hideBanner();
+  }
+
+  function attachMeetTab(showFeedback = false) {
+    if (!chrome?.runtime?.sendMessage) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage({ type: 'VERBA_ATTACH_MEET' }, (res) => {
+        if (chrome.runtime.lastError || !res || !res.ok) {
+          resetMeetConnection();
+          updateMeetBanner();
+          if (showFeedback) showToast('No Meet tab found');
+          resolve(false);
+          return;
+        }
+        applyMeetSnapshot(res.snapshot, res.tabId);
+        updateMeetBanner();
+        if (showFeedback) showToast('Connected to Meet');
+        resolve(true);
+      });
+    });
+  }
+
+  function enableMeetCaptions() {
+    chrome.runtime.sendMessage({
+      type: 'VERBA_MEET_ACTION',
+      tabId: state.meet.tabId,
+      action: 'enable_captions'
+    }, (res) => {
+      if (chrome.runtime.lastError || !res || !res.ok) {
+        showToast('Click CC inside Meet');
+        return;
+      }
+      state.meet.captionsOn = true;
+      renderMeetCard();
+      updateMeetBanner();
+      showToast(res.toggled ? 'Captions turned on' : 'Captions already on');
+      setTimeout(() => attachMeetTab(false), 900);
+    });
+  }
+
+  function focusMeetTab() {
+    chrome.runtime.sendMessage({
+      type: 'VERBA_MEET_ACTION',
+      tabId: state.meet.tabId,
+      action: 'focus_tab'
+    });
+  }
+
+  function upsertMeetTranscript(msg) {
+    const clean = String(msg.text || '').trim();
+    if (!clean) return;
+    const tx = state.meet.transcript;
+    const key = msg.key || '';
+    const isSelf = msg.isSelf === true;
+    const speaker = isSelf ? 'You' : (msg.speaker || 'Speaker');
+    const ts = msg.ts || Date.now();
+    const isFinal = !!msg.isFinal;
+
+    let idx = -1;
+    if (key) {
+      idx = tx.findIndex((item) => item.key === key);
+    } else if (tx.length && !tx[tx.length - 1].isFinal && tx[tx.length - 1].speaker === speaker) {
+      idx = tx.length - 1;
+    }
+
+    if (idx >= 0) {
+      tx[idx] = { ...tx[idx], speaker, isSelf, text: clean, isFinal, ts };
+    } else {
+      tx.push({ key: key || `${ts}-${tx.length}`, speaker, isSelf, text: clean, isFinal, ts });
+      if (tx.length > 200) tx.splice(0, tx.length - 200);
+    }
+
+    // Auto-reveal transcript once captions start flowing
+    if (tx.length === 1 && !state.meet.txOpen) {
+      state.meet.txOpen = true;
+    }
+    renderMeetTranscript();
+    els.meetTxCount.textContent = String(tx.length);
+  }
+
+  function renderMeetTranscript() {
+    const tx = state.meet.transcript;
+    els.meetTxCount.textContent = String(tx.length);
+    els.meetTxPanel.hidden = !state.meet.txOpen;
+    els.meetTxToggle.classList.toggle('is-open', state.meet.txOpen);
+
+    if (!tx.length) {
+      els.meetTxList.innerHTML = `<div class="meet-tx-empty">Turn on CC and press Start to stream all speakers</div>`;
+      return;
+    }
+
+    els.meetTxList.innerHTML = tx
+      .map(
+        (row) => `<div class="tx-row${row.isSelf ? ' is-self' : ''}${row.isFinal ? '' : ' is-interim'}">
+          <div class="tx-meta">
+            <span class="tx-speaker">${escapeHtml(row.speaker)}</span>
+            <span class="tx-time">${fmtClock(row.ts)}</span>
+          </div>
+          <div class="tx-text">${escapeHtml(row.text)}</div>
+        </div>`
+      )
+      .join('');
+    els.meetTxList.scrollTop = els.meetTxList.scrollHeight;
+  }
+
+  function renderMeetCard() {
+    const autoShow = state.settings.autoMeet !== false && state.meet.connected;
+    const showCard = state.tab === 'live' && (state.mode === 'meet' || autoShow);
+    els.meetCard.hidden = !showCard;
+    if (!showCard) return;
+
+    const m = state.meet;
+    const isGoogleMeet = !m.platform || m.platform === 'Google Meet';
+    els.meetDot.classList.toggle('is-live', m.connected && m.inCall);
+    els.meetDot.classList.toggle('is-lobby', m.connected && !m.inCall);
+
+    if (!m.connected) {
+      els.meetTitle.textContent = 'No Meet tab';
+      els.meetCode.hidden = true;
+      els.meetSub.textContent = 'Open Meet, Teams, or Zoom to connect';
+      els.meetCcBtn.hidden = true;
+      els.meetPeopleBtn.hidden = true;
+      els.meetTxToggle.hidden = false;
+      els.meetFocusBtn.hidden = true;
+      els.meetPeopleRow.hidden = true;
+      renderMeetTranscript();
+      return;
+    }
+
+    els.meetTitle.textContent = m.title || m.platform;
+    if (m.code) {
+      els.meetCode.hidden = false;
+      els.meetCode.textContent = m.code;
+    } else if (!isGoogleMeet) {
+      els.meetCode.hidden = false;
+      els.meetCode.textContent = m.platform;
+    } else {
+      els.meetCode.hidden = true;
+    }
+
+    if (!isGoogleMeet) {
+      els.meetSub.textContent = `${m.platform} connected · Use Mic or Meet audio`;
+      els.meetCcBtn.hidden = true;
+      els.meetPeopleBtn.hidden = true;
+      els.meetTxToggle.hidden = true;
+      els.meetTxPanel.hidden = true;
+      els.meetFocusBtn.hidden = false;
+      els.meetPeopleRow.hidden = true;
+      return;
+    }
+
+    els.meetTxToggle.hidden = false;
+
+    if (!m.inCall) {
+      els.meetSub.textContent = 'Lobby · Waiting to join';
+    } else if (!m.captionsOn) {
+      els.meetSub.textContent = 'In call · Turn on CC to read live';
+    } else {
+      const liveNow = (state.listening && state.mode === 'meet') || state.settings.autoMeet !== false;
+      els.meetSub.textContent = liveNow
+        ? 'Auto-connected · Coaching You live'
+        : 'Connected · Ready to coach You';
+    }
+
+    els.meetCcBtn.hidden = !m.inCall;
+    els.meetCcBtn.textContent = m.captionsOn ? 'CC On' : 'CC Off';
+    els.meetCcBtn.classList.toggle('is-on', m.captionsOn);
+    els.meetCcBtn.classList.toggle('is-warn', !m.captionsOn);
+    els.meetCcBtn.title = m.captionsOn ? 'Captions are on' : 'Click to turn on Meet captions';
+
+    const showPeople = m.inCall && (m.participantCount > 0 || m.participants.length > 0);
+    els.meetPeopleBtn.hidden = !showPeople;
+    els.meetPeopleCount.textContent = String(m.participantCount || m.participants.length);
+    els.meetPeopleBtn.classList.toggle('is-open', m.peopleOpen && showPeople);
+
+    els.meetFocusBtn.hidden = false;
+
+    if (m.peopleOpen && m.participants.length) {
+      els.meetPeopleRow.hidden = false;
+      els.meetPeopleRow.innerHTML = m.participants
+        .map(
+          (p) => `<span class="person-chip${p.isSelf ? ' is-self' : ''}" title="${escapeHtml(p.name)}">${escapeHtml(p.isSelf ? (/^you$/i.test(p.name) ? 'You' : `${p.name} (You)`) : p.name)}</span>`
+        )
+        .join('');
+    } else {
+      els.meetPeopleRow.hidden = true;
+    }
+
+    renderMeetTranscript();
+  }
+
+  // ── Google Meet Tab Audio Capture (tabCapture + fallback displayMedia) ──
+  function stopMeetAudioCapture() {
+    meetAudioActive = false;
+    if (meetAudioTimerId) {
+      clearInterval(meetAudioTimerId);
+      meetAudioTimerId = null;
+    }
+    if (meetRafId) {
+      cancelAnimationFrame(meetRafId);
+      meetRafId = null;
+    }
+    if (meetRecorder && meetRecorder.state !== 'inactive') {
+      try { meetRecorder.stop(); } catch (_) {}
+    }
+    meetRecorder = null;
+    meetAnalyser = null;
+    if (meetAudioCtx) {
+      meetAudioCtx.close().catch(() => {});
+      meetAudioCtx = null;
+    }
+    if (meetAudioStream) {
+      meetAudioStream.getTracks().forEach((t) => t.stop());
+      meetAudioStream = null;
+    }
+    els.meetAudioBtn.classList.remove('is-live');
+    els.meetAudioLabel.textContent = 'Meet audio';
+    els.meetWaveform.classList.remove('is-live');
+    els.meetWaveform.querySelectorAll('span').forEach((b) => { b.style.height = '3px'; });
+    els.meetAudioSaveBtn.hidden = !meetAudioBlob;
+    els.meetAudioCheckBtn.hidden = !meetAudioBlob;
+  }
+
+  function startMeetAudioVisualizerAndRecorder(stream) {
+    meetAudioStream = stream;
+    meetAudioActive = true;
+    meetAudioSec = 0;
+    meetAudioChunks = [];
+    meetAudioBlob = null;
+    els.meetAudioTimer.textContent = '00:00';
+    els.meetAudioBtn.classList.add('is-live');
+    els.meetAudioLabel.textContent = 'Stop audio';
+    els.meetAudioSaveBtn.hidden = true;
+    els.meetAudioCheckBtn.hidden = true;
+
+    try {
+      meetAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = meetAudioCtx.createMediaStreamSource(stream);
+      meetAnalyser = meetAudioCtx.createAnalyser();
+      meetAnalyser.fftSize = 64;
+      src.connect(meetAnalyser);
+      // CRITICAL: Route tab audio back to speakers so the user still hears Google Meet!
+      src.connect(meetAudioCtx.destination);
+
+      const bars = [...els.meetWaveform.querySelectorAll('span')];
+      const data = new Uint8Array(meetAnalyser.frequencyBinCount);
+      els.meetWaveform.classList.add('is-live');
+
+      const tick = () => {
+        if (!meetAnalyser) return;
+        meetAnalyser.getByteFrequencyData(data);
+        bars.forEach((bar, i) => {
+          const val = data[i * 2 + 1] || 0;
+          const h = 3 + Math.min(9, Math.round((val / 255) * 11));
+          bar.style.height = `${h}px`;
+        });
+        meetRafId = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch (_) {}
+
+    // Record audio stream into .webm for download or AI transcription
+    try {
+      const audioOnly = new MediaStream(stream.getAudioTracks());
+      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : 'audio/webm';
+      meetRecorder = new MediaRecorder(audioOnly, { mimeType: mime });
+      meetRecorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) meetAudioChunks.push(e.data);
+      };
+      meetRecorder.onstop = () => {
+        if (meetAudioChunks.length) {
+          meetAudioBlob = new Blob(meetAudioChunks, { type: mime });
+          els.meetAudioSaveBtn.hidden = false;
+          els.meetAudioCheckBtn.hidden = false;
+        }
+      };
+      meetRecorder.start(1000);
+    } catch (_) {}
+
+    // Auto-stop if track ends (e.g. Meet tab closed or user stops sharing)
+    stream.getAudioTracks().forEach((track) => {
+      track.addEventListener('ended', () => {
+        if (meetAudioActive) stopMeetAudioCapture();
+      });
+    });
+
+    meetAudioTimerId = setInterval(() => {
+      meetAudioSec++;
+      els.meetAudioTimer.textContent = fmtTimer(meetAudioSec);
+    }, 1000);
+  }
+
+  async function startMeetAudioCapture() {
+    if (meetAudioActive) {
+      stopMeetAudioCapture();
+      showToast('Meet audio stopped');
+      return;
+    }
+
+    // Attempt 1: Seamless Chrome tabCapture stream ID for the Google Meet tab
+    let stream = null;
+    try {
+      const res = await new Promise((resolve) => {
+        chrome.runtime.sendMessage({
+          type: 'VERBA_GET_TAB_AUDIO_ID',
+          tabId: state.meet.tabId
+        }, (r) => resolve(chrome.runtime.lastError ? { ok: false, reason: chrome.runtime.lastError.message } : r));
+      });
+
+      if (res && res.ok && res.streamId) {
+        if (res.tabId) state.meet.tabId = res.tabId;
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            mandatory: {
+              chromeMediaSource: 'tab',
+              chromeMediaSourceId: res.streamId
+            }
+          },
+          video: false
+        });
+      }
+    } catch (_) {
+      stream = null;
+    }
+
+    // Attempt 2: Fallback to browser tab-audio picker if tabCapture wasn't invoked on the tab yet
+    if (!stream && navigator.mediaDevices?.getDisplayMedia) {
+      try {
+        const display = await navigator.mediaDevices.getDisplayMedia({
+          audio: true,
+          video: true
+        });
+        // Discard video immediately; keep only the meeting audio track
+        display.getVideoTracks().forEach((t) => t.stop());
+        if (display.getAudioTracks().length) {
+          stream = new MediaStream(display.getAudioTracks());
+        } else {
+          showToast('Enable "Share tab audio"');
+          return;
+        }
+      } catch (_) {
+        showToast('Meet audio cancelled');
+        return;
+      }
+    }
+
+    if (!stream) {
+      showBanner('Click the Verba icon while on Meet, then tap Meet audio');
+      return;
+    }
+
+    startMeetAudioVisualizerAndRecorder(stream);
+    showToast('Capturing Meet audio');
+  }
+
+  function downloadMeetAudio() {
+    if (!meetAudioBlob) {
+      showToast('No audio recorded');
+      return;
+    }
+    const url = URL.createObjectURL(meetAudioBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `verba-meet-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.webm`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Audio saved');
+  }
+
+  async function transcribeAndCheckMeetAudio() {
+    if (!meetAudioBlob) {
+      showToast('Record Meet audio first');
+      return;
+    }
+    if (state.settings.aiProvider === 'none' || !state.settings.aiKey.trim()) {
+      showBanner('Add a Gemini, Groq, or OpenAI key in Settings to transcribe audio', 'Settings', () => {
+        els.settingsBackdrop.hidden = false;
+        els.settingsSheet.hidden = false;
+      });
+      return;
+    }
+    showToast('Transcribing audio…');
+    try {
+      const text = await Analyzer.transcribeAudioBlob(meetAudioBlob, getAnalyzerOpts());
+      if (!text) {
+        showToast('No speech detected');
+        return;
+      }
+      state.sessionUtterance = text;
+      state.lastFinalText = text;
+      state.interimText = '';
+      processUtterance(text, true);
+      showToast('Audio checked');
+    } catch (err) {
+      showToast('Audio transcribe failed');
+    }
+  }
+
+  async function startMeetCapture() {
     hideBanner();
     setCaptureVisual(true, 'Meet sync');
     startTimer();
-    showBanner('Turn on CC (Captions) in Google Meet');
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      const url = tabs?.[0]?.url || '';
-      if (!url.includes('meet.google.com')) {
-        showBanner('Open a Google Meet tab with CC on');
-      }
-    });
+    const ok = await attachMeetTab(false);
+    if (ok && state.meet.inCall && state.meet.captionsOn) {
+      state.meet.txOpen = true;
+      renderMeetTranscript();
+    }
+    updateMeetBanner();
   }
 
   function flushPendingSpeech() {
@@ -487,7 +1105,8 @@
     }
     stopWaveform();
     setCaptureVisual(false, hadInterim ? 'Checked' : 'Ready');
-    if (state.mode !== 'meet') hideBanner();
+    if (state.mode === 'meet') renderMeetCard();
+    else hideBanner();
   }
 
   function checkCurrentSpeechNow() {
@@ -499,6 +1118,8 @@
     }
     // Allow manual re-check even if seen previously
     seenUtteranceHashes.delete(candidate.toLowerCase().slice(0, 180));
+    const norm = candidate.toLowerCase().replace(/[^a-z0-9\s']/g, '').replace(/\s+/g, ' ').trim().slice(0, 180);
+    recentCoachedByText.delete(norm);
     state.lastFinalText = candidate;
     state.interimText = '';
     processUtterance(candidate, true);
@@ -530,16 +1151,21 @@
     });
     els.textDrawer.hidden = nextMode !== 'text';
     hideBanner();
+    renderMeetCard();
     if (nextMode === 'text') {
       els.statusLabel.textContent = 'Text check';
       setTimeout(() => els.textInput.focus(), 40);
     } else if (nextMode === 'meet') {
       els.statusLabel.textContent = 'Meet ready';
-      showBanner('Turn on CC in Google Meet');
+      attachMeetTab(false);
     } else {
       els.statusLabel.textContent = 'Ready';
     }
     syncPanelStatus();
+    // Always look for any active Google Meet / Teams / Zoom tab right away (unified mode)
+    if (state.settings.autoMeet !== false) {
+      attachMeetTab(false);
+    }
   }
 
   // ── Analysis Pipeline ──
@@ -558,25 +1184,42 @@
     return html.replace(/\s{2,}/g, ' ').trim();
   }
 
-  function renderLiveTranscript(text) {
+  function renderLiveTranscript(text, extraIssues) {
     const clean = (text || '').trim();
     els.checkNowBtn.disabled = !clean;
 
     if (!clean) {
       els.liveTranscript.hidden = true;
       state.liveCorrected = '';
+      state.liveExtraIssues = [];
       return;
     }
 
+    if (Array.isArray(extraIssues)) {
+      state.liveExtraIssues = extraIssues;
+    }
+
     const offline = Analyzer.analyzeOffline(clean, getAnalyzerOpts());
-    state.liveCorrected = offline.corrected || clean;
+    // Merge async LanguageTool / AI issues belonging to the current sentence
+    const matchingExtras = state.liveExtraIssues.filter((i) => {
+      if (!i || i.sentence !== clean) return false;
+      return true;
+    });
+    const mergedIssues = matchingExtras.length
+      ? Analyzer.mergeIssues(offline.issues, matchingExtras)
+      : offline.issues;
+
+    state.liveCorrected = mergedIssues.length
+      ? Analyzer.applyIssuesToSentence(clean, mergedIssues)
+      : clean;
+
     if (state.tab === 'live') {
       els.liveTranscript.hidden = !clean;
     } else {
       els.liveTranscript.hidden = true;
     }
 
-    if (!offline.issues.length) {
+    if (!mergedIssues.length) {
       els.transcriptText.textContent = clean;
       els.liveIssueBadge.hidden = true;
       els.transcriptCorrect.innerHTML = `<span class="cmp-clean">✓</span> ${escapeHtml(clean)}`;
@@ -585,7 +1228,7 @@
 
     let html = '';
     let cursor = 0;
-    for (const iss of offline.issues) {
+    for (const iss of mergedIssues) {
       if (iss.start < cursor) continue;
       html += escapeHtml(clean.slice(cursor, iss.start));
       html += `<span class="hl hl-${iss.category}" data-jump="${escapeHtml(iss.id)}">${escapeHtml(clean.slice(iss.start, iss.end))}</span>`;
@@ -595,8 +1238,8 @@
     els.transcriptText.innerHTML = html;
 
     els.liveIssueBadge.hidden = false;
-    els.liveIssueBadge.textContent = String(offline.issues.length);
-    els.transcriptCorrect.innerHTML = buildCorrectedHtml(clean, offline.issues);
+    els.liveIssueBadge.textContent = String(mergedIssues.length);
+    els.transcriptCorrect.innerHTML = buildCorrectedHtml(clean, mergedIssues);
 
     els.transcriptText.querySelectorAll('.hl').forEach((span) => {
       span.addEventListener('click', () => {
@@ -664,6 +1307,20 @@
       renderCards();
       renderStats();
       syncPanelStatus();
+
+      // Newest card just added
+      const newest = state.cards[0];
+      if (newest) {
+        // Show floating correction card directly inside Google Meet
+        if (state.settings.inMeetToast !== false && state.meet.connected && state.meet.inCall) {
+          try {
+            const p = chrome.runtime.sendMessage({ type: 'VERBA_MEET_CORRECTION', card: newest });
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+          } catch (_) {}
+        }
+        // Speak the correction aloud when Voice Coach (Speaking mode) is ON
+        speakCorrection(newest);
+      }
     }
   }
 
@@ -673,6 +1330,17 @@
     renderLiveTranscript(clean);
 
     if (!isFinal) return;
+
+    // Cross-source dedupe: avoid coaching the exact same line twice when Mic + Meet CC both hear you
+    const norm = clean.toLowerCase().replace(/[^a-z0-9\s']/g, '').replace(/\s+/g, ' ').trim().slice(0, 180);
+    const nowTs = Date.now();
+    const lastSeen = recentCoachedByText.get(norm) || 0;
+    if (norm && nowTs - lastSeen < 5000) return;
+    recentCoachedByText.set(norm, nowTs);
+    if (recentCoachedByText.size > 40) {
+      const firstKey = recentCoachedByText.keys().next().value;
+      recentCoachedByText.delete(firstKey);
+    }
 
     // Prevent double-processing exact same Meet caption bursts
     const hash = clean.toLowerCase().slice(0, 180);
@@ -691,7 +1359,7 @@
     addIssues(offline, clean);
     renderStats();
 
-    // Tier 2: Optional LanguageTool API
+    // Tier 2: LanguageTool API (free, ON by default for broader grammar coverage)
     if (state.settings.useLT && clean.length >= 6) {
       try {
         const ltIssues = await Analyzer.analyzeLanguageTool(clean, opts);
@@ -699,7 +1367,15 @@
           (i) => i.source === 'languagetool'
         );
         if (extra.length) {
-          addIssues({ issues: extra, corrected: offline.corrected }, clean);
+          const tagged = extra.map((i) => ({ ...i, sentence: clean }));
+          const mergedAll = Analyzer.mergeIssues(offline.issues, tagged);
+          const corrected = Analyzer.applyIssuesToSentence(clean, mergedAll);
+          addIssues({ issues: tagged, corrected }, clean);
+          // Immediately update You -> Correct box so async fixes show up!
+          const curDisplay = [state.sessionUtterance, state.interimText].filter(Boolean).join(' ').trim() || state.lastFinalText;
+          if (curDisplay === clean) {
+            renderLiveTranscript(clean, tagged);
+          }
         }
       } catch (_) {}
     }
@@ -709,7 +1385,13 @@
       try {
         const aiRes = await Analyzer.analyzeWithAI(clean, opts);
         if (aiRes && aiRes.issues.length) {
-          addIssues(aiRes, clean);
+          const tagged = aiRes.issues.map((i) => ({ ...i, sentence: clean }));
+          addIssues({ ...aiRes, issues: tagged }, clean);
+          const curDisplay = [state.sessionUtterance, state.interimText].filter(Boolean).join(' ').trim() || state.lastFinalText;
+          if (curDisplay === clean) {
+            const existing = state.liveExtraIssues.filter((i) => i.sentence === clean);
+            renderLiveTranscript(clean, [...existing, ...tagged]);
+          }
         }
       } catch (err) {
         showToast('AI key error');
@@ -1017,6 +1699,7 @@
 
     const showLiveChrome = tab === 'live';
     $('filterStrip').hidden = !showLiveChrome;
+    renderMeetCard();
     if (!showLiveChrome) els.liveTranscript.hidden = true;
     else if (state.interimText || state.sessionUtterance || state.lastFinalText) {
       renderLiveTranscript(state.interimText || state.sessionUtterance || state.lastFinalText);
@@ -1090,6 +1773,21 @@
       showToast(state.settings.accent === 'en-GB' ? 'British English' : 'American English');
     });
 
+    // Voice Coach (Speaking mode) quick toggle in header
+    els.voiceCoachBtn.addEventListener('click', () => {
+      state.settings.voiceCoach = !state.settings.voiceCoach;
+      $('opt-voice-coach').checked = state.settings.voiceCoach;
+      updateVoiceCoachIcon();
+      saveSettings();
+      if (state.settings.voiceCoach) {
+        speakText('Voice coach on');
+        showToast('Speaking mode ON');
+      } else {
+        window.speechSynthesis?.cancel();
+        showToast('Speaking mode OFF');
+      }
+    });
+
     // Theme toggle
     els.themeBtn.addEventListener('click', () => {
       state.settings.theme = state.settings.theme === 'dark' ? 'light' : 'dark';
@@ -1106,15 +1804,53 @@
       state.lastFinalText = '';
       state.sessionUtterance = '';
       state.liveCorrected = '';
+      state.liveExtraIssues = [];
       els.timerText.textContent = '00:00';
       els.liveTranscript.hidden = true;
       els.checkNowBtn.disabled = true;
+      state.meet.transcript = [];
       seenUtteranceHashes.clear();
+      renderMeetTranscript();
       renderCounts();
       renderCards();
       renderStats();
       syncPanelStatus();
       showToast('Cleared');
+    });
+
+    // Meet Context Card actions
+    els.meetRefreshBtn.addEventListener('click', () => attachMeetTab(true));
+    els.meetFocusBtn.addEventListener('click', focusMeetTab);
+    els.meetAudioBtn.addEventListener('click', startMeetAudioCapture);
+    els.meetAudioSaveBtn.addEventListener('click', downloadMeetAudio);
+    els.meetAudioCheckBtn.addEventListener('click', transcribeAndCheckMeetAudio);
+    els.meetCcBtn.addEventListener('click', () => {
+      if (!state.meet.captionsOn) enableMeetCaptions();
+      else showToast('Captions are on');
+    });
+    els.meetPeopleBtn.addEventListener('click', () => {
+      state.meet.peopleOpen = !state.meet.peopleOpen;
+      renderMeetCard();
+    });
+    els.meetTxToggle.addEventListener('click', () => {
+      state.meet.txOpen = !state.meet.txOpen;
+      renderMeetTranscript();
+    });
+    els.meetCopyTxBtn.addEventListener('click', () => {
+      if (!state.meet.transcript.length) {
+        showToast('No transcript yet');
+        return;
+      }
+      const lines = state.meet.transcript.map(
+        (r) => `[${fmtClock(r.ts)}] ${r.speaker}: ${r.text}`
+      );
+      navigator.clipboard?.writeText(lines.join('\n')).catch(() => {});
+      showToast('Transcript copied');
+    });
+    els.meetClearTxBtn.addEventListener('click', () => {
+      state.meet.transcript = [];
+      renderMeetTranscript();
+      showToast('Transcript cleared');
     });
 
     // Live Check button & comparison strip actions
@@ -1125,6 +1861,7 @@
       state.lastFinalText = '';
       state.sessionUtterance = '';
       state.liveCorrected = '';
+      state.liveExtraIssues = [];
       els.liveTranscript.hidden = true;
       els.checkNowBtn.disabled = true;
     });
@@ -1229,18 +1966,83 @@
       saveSettings();
     });
 
+    $('opt-voice-coach').addEventListener('change', (e) => {
+      state.settings.voiceCoach = e.target.checked;
+      updateVoiceCoachIcon();
+      saveSettings();
+    });
+    $('opt-voice-style').addEventListener('change', (e) => {
+      state.settings.voiceStyle = e.target.value;
+      saveSettings();
+    });
+    $('opt-voice-name').addEventListener('change', (e) => {
+      state.settings.voiceName = e.target.value;
+      saveSettings();
+    });
+    $('opt-voice-rate').addEventListener('input', (e) => {
+      const v = Number(e.target.value || 1.0);
+      state.settings.voiceRate = v;
+      $('voiceRateVal').textContent = `${v.toFixed(2).replace(/\.00$/, '.0')}×`;
+      saveSettings();
+    });
+    $('testVoiceBtn').addEventListener('click', () => {
+      speakText('Say: I have to do this work');
+    });
+
+    $('opt-auto-meet').addEventListener('change', (e) => {
+      state.settings.autoMeet = e.target.checked;
+      saveSettings();
+      syncPanelStatus();
+      renderMeetCard();
+      if (e.target.checked) attachMeetTab(false);
+    });
+    $('opt-meet-toast').addEventListener('change', (e) => {
+      state.settings.inMeetToast = e.target.checked;
+      saveSettings();
+      syncPanelStatus();
+    });
+    $('opt-auto-cc').addEventListener('change', (e) => {
+      state.settings.autoCC = e.target.checked;
+      saveSettings();
+      syncPanelStatus();
+    });
+
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.addEventListener?.('voiceschanged', populateVoices);
+    }
+
     // Messages from background / Meet bridge / mic permission tab
     chrome.runtime.onMessage?.addListener((msg) => {
       if (!msg || !msg.type) return;
-      if (msg.type === 'VERBA_MEET_CAPTION' && state.listening && state.mode === 'meet') {
-        if (msg.isFinal) {
-          state.sessionUtterance = msg.text;
-          state.lastFinalText = msg.text;
-          state.interimText = '';
-          processUtterance(msg.text, true);
-        } else {
-          state.interimText = msg.text;
-          renderLiveTranscript(msg.text);
+      if (msg.type === 'VERBA_MEET_SNAPSHOT') {
+        applyMeetSnapshot(msg.snapshot, msg.tabId);
+      }
+      if (msg.type === 'VERBA_MEET_DISCONNECTED') {
+        if (!state.meet.tabId || msg.tabId === state.meet.tabId) {
+          resetMeetConnection();
+          updateMeetBanner();
+        }
+      }
+      if (msg.type === 'VERBA_MEET_CAPTION') {
+        const shouldConsume =
+          (state.listening && state.mode === 'meet') ||
+          (state.settings.autoMeet !== false && state.meet.inCall);
+        if (!shouldConsume) return;
+
+        // Always record all speakers in the meeting transcript for full context
+        upsertMeetTranscript(msg);
+
+        // Coach ONLY your speech ("You") — never create error cards for other speakers
+        if (msg.isSelf === true) {
+          if (msg.isFinal) {
+            state.sessionUtterance = msg.text;
+            state.lastFinalText = msg.text;
+            state.interimText = '';
+            processUtterance(msg.text, true);
+          } else {
+            state.interimText = msg.text;
+            renderLiveTranscript(msg.text);
+          }
         }
       }
       if (msg.type === 'VERBA_MIC_PERMISSION_GRANTED') {
@@ -1249,6 +2051,10 @@
           startMicCapture();
         }
       }
+    });
+
+    window.addEventListener('beforeunload', () => {
+      if (meetAudioActive) stopMeetAudioCapture();
     });
   }
 
@@ -1263,6 +2069,10 @@
     renderCards();
     renderStats();
     syncPanelStatus();
+    // Always look for any active Google Meet / Teams / Zoom tab right away (unified mode)
+    if (state.settings.autoMeet !== false) {
+      attachMeetTab(false);
+    }
   }
 
   init();
